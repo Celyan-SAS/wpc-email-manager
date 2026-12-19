@@ -2,13 +2,13 @@
 /**
  *	@package W&Co Custom emails manager
  *	@author W&C
- *	@version 0.0.2
+ *	@version 0.0.3
  */
 /*
  Plugin Name: W&Co Custom emails manager
  Plugin URI: https://wordpressandco.fr/
  Description: WP&Co Custom emails manager
- Version: 0.0.2
+ Version: 0.0.3
  Author: Yann Dubois
  Author URI: https://wordpressandco.fr/
  License: GPL2
@@ -24,4 +24,4 @@ global $wpc_emailevent_o;
 $wpc_emailevent_o = new WPC_mail_events();
 
 global $wpc_emailmanager_o;
-$wpc_emailmanager_o = new WPC_mail();
+$wpc_emailmanager_o = WPC_mail::get_instance();

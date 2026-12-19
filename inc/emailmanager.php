@@ -24,8 +24,6 @@ class WPC_mail {
     }
 	
 	public function __construct(){
-		add_filter( 'su/data/shortcodes', array($this,'register_avis_custom_shortcode'),10,1);
-
 		add_action( 'init', array($this,'wpcem_register_cpts'),10);
 		add_action( 'init', array($this,'wpcem_register_fields'),300);
 		
@@ -208,6 +206,11 @@ class WPC_mail {
 	public function wpcmail_live_form_edit_mail_sender($key_template,$data_mail,$media_buttons=true){
 		
 		$email_infos = WPC_mail::get_instance()->wpcmail_mail_sender($key_template, $data_mail, false);
+		if(!is_array($email_infos)){
+			//modèle introuvable : formulaire vide (évite les erreurs fatales de PHP 8)
+			$email_infos = array();
+		}
+		$email_infos = array_merge(array('to'=>'', 'subject'=>'', 'mail_text'=>'', 'headers'=>array()), $email_infos);
 		ob_start();
 		?>
 		<div id="wpcmail_live_change" class="wrap" style="background-color:white;color:black;width: 50%;margin-left: 25%;">
@@ -269,8 +272,8 @@ class WPC_mail {
 		$value_email_from = "";
 		if($data_from){
 			$data_from = json_decode($data_from,true);			
-			$value_name_from = $data_from['name'];
-			$value_email_from = $data_from['email'];
+			$value_name_from = isset($data_from['name']) ? $data_from['name'] : '';
+			$value_email_from = isset($data_from['email']) ? $data_from['email'] : '';
 		}
 		echo '<hr>';
 		echo '<p>';
@@ -296,8 +299,8 @@ class WPC_mail {
 		$value_email_replyto = "";
 		if($data_replyto){
 			$data_replyto = json_decode($data_replyto,true);
-			$value_name_replyto = $data_replyto['name'];
-			$value_email_replyto = $data_replyto['email'];
+			$value_name_replyto = isset($data_replyto['name']) ? $data_replyto['name'] : '';
+			$value_email_replyto = isset($data_replyto['email']) ? $data_replyto['email'] : '';
 		}
 		echo '<hr>';
 		echo '<p>';
@@ -341,8 +344,8 @@ class WPC_mail {
 		$template_footer = "";
 		if($data_template){
 			$data_template = json_decode($data_template,true);
-			$template_header = $data_template['header'];
-			$template_footer = $data_template['footer'];
+			$template_header = isset($data_template['header']) ? $data_template['header'] : '';
+			$template_footer = isset($data_template['footer']) ? $data_template['footer'] : '';
 		}
 		echo '<hr>';
 		echo '<p>';
@@ -375,9 +378,21 @@ class WPC_mail {
 		echo '</div>';
 	}
 	
+	/**
+	 * is_plugin_active() n'est chargée d'office que dans l'admin :
+	 * on charge le fichier si besoin (envois déclenchés depuis le front, cron, etc.)
+	 * @return bool
+	 */
+	private function wpcmail_is_polylang_active(){
+		if(!function_exists('is_plugin_active')){
+			require_once ABSPATH . 'wp-admin/includes/plugin.php';
+		}
+		return is_plugin_active('polylang/polylang.php');
+	}
+
 	public function get_headerfooter_html($key_template,$headerfooter,$user_id){
 		$poly_locale = false;
-		if(is_plugin_active('polylang/polylang.php')){
+		if($this->wpcmail_is_polylang_active()){
 			$poly_locale = pll_current_language('slug');
 			if($user_id){
 				$user_locale = get_user_locale($user_id);
@@ -628,14 +643,17 @@ class WPC_mail {
 			$data_replyto['name'] = '';
 			$data_replyto['email'] = '';
 		}
+		//option illisible : valeurs vides (évite les avertissements de PHP 8)
+		$data_from = array_merge(array('name'=>'','email'=>''), is_array($data_from) ? $data_from : array());
+		$data_replyto = array_merge(array('name'=>'','email'=>''), is_array($data_replyto) ? $data_replyto : array());
 		//GET default template
 		$data_template = get_option($this->_options_template_default,false);
 		$template_header = '';
 		$template_footer = '';
-		if($data_replyto){
+		if($data_template){
 			$data_template = json_decode($data_template,true);
-			$template_header = $data_template['header'];
-			$template_footer = $data_template['footer'];
+			$template_header = isset($data_template['header']) ? $data_template['header'] : '';
+			$template_footer = isset($data_template['footer']) ? $data_template['footer'] : '';
 		}
 		
 		if( function_exists('acf_add_local_field_group') ){
@@ -943,6 +961,10 @@ class WPC_mail {
 		}//end if function_exists("register_field_group")
 		
 		/** EMAILS SAVE **/
+		if( !function_exists('acf_add_local_field_group') ){
+			//ACF désactivé : évite une erreur fatale
+			return;
+		}
 		acf_add_local_field_group(array(
 			'key' => 'group_5aa91c23cb5c3',
 			'title' => 'E-mails sauvegarde',
@@ -1102,7 +1124,7 @@ class WPC_mail {
 				)
 			)
 		);	
-		if(is_plugin_active('polylang/polylang.php')){
+		if($this->wpcmail_is_polylang_active()){
 			$args['lang']='';
 		}
 		
@@ -1114,7 +1136,7 @@ class WPC_mail {
 			if(!$target_user_id){
 				$target_user_id = get_current_user_id();
 			}
-			if(is_plugin_active('polylang/polylang.php') && $target_user_id){
+			if($this->wpcmail_is_polylang_active() && $target_user_id){
 				$user_locale = get_user_locale($target_user_id);
 				$poly_locale = substr($user_locale, 0,2);
 				$poly_locale = apply_filters('locale_polylang_find_post',$poly_locale,$key_field_value,$target_user_id);
@@ -1122,7 +1144,7 @@ class WPC_mail {
 				if($post_id_translated){
 					$return_post = get_post($post_id_translated);
 				}
-			}elseif(is_plugin_active('polylang/polylang.php') && !$target_user_id){
+			}elseif($this->wpcmail_is_polylang_active() && !$target_user_id){
 				/** in case of a new user for exemple, we take the language of the navigator **/
 				$poly_locale = pll_current_language();
 				$poly_locale = apply_filters('locale_polylang_find_post',$poly_locale,$key_field_value,'');
@@ -1178,17 +1200,38 @@ class WPC_mail {
 		//change text with %client% specific changes (called from mailevents)
 		$subject = $this->generic_text_change($subject,$data);
 		//replace elements if there is
-		if(isset($data['array_replace_values_subject']) && count($data['array_replace_values_subject'])>0){
-			$subject = vsprintf($subject,$data['array_replace_values_subject']);			
+		if(isset($data['array_replace_values_subject'])){
+			$subject = $this->wpcmail_vsprintf($subject,$data['array_replace_values_subject']);
 		}
 		
-		$subject = preg_replace('#\%.*\%#', '', $subject);
+		$subject = preg_replace('#\%.*\%#', '', (string)$subject);
 		return $subject;
 	}
 	
+	/**
+	 * vsprintf() tolérant : PHP 7 acceptait une valeur seule (convertie en tableau)
+	 * et renvoyait false avec un simple avertissement s'il manquait des valeurs ;
+	 * PHP 8 lève une erreur fatale dans ces deux cas.
+	 * @param string $format
+	 * @param mixed $values
+	 * @return string
+	 */
+	private function wpcmail_vsprintf($format,$values){
+		$values = (array)$values;
+		if(count($values)<1){
+			return $format;
+		}
+		try{
+			return vsprintf((string)$format,$values);
+		}catch(\ValueError $e){
+			//nombre de valeurs insuffisant : texte laissé tel quel
+			return $format;
+		}
+	}
+
 	private function replace_all_links_in_text($text){
 		
-		$text = str_replace('<p>http', '<p> http', $text);
+		$text = str_replace('<p>http', '<p> http', (string)$text);
 		
 		$regex = '#(["><]?)(https?://[^\s"><\]]+)#im';
 		$text = preg_replace_callback(
@@ -1234,8 +1277,8 @@ class WPC_mail {
 		//change text with %client% specific changes (called from mailevents)
 		$text = $this->generic_text_change($text,$data);		
 		//change text generic data
-		if(isset($data['array_replace_values_body']) && count($data['array_replace_values_body'])>0){
-			$text = vsprintf($text,$data['array_replace_values_body']);			
+		if(isset($data['array_replace_values_body'])){
+			$text = $this->wpcmail_vsprintf($text,$data['array_replace_values_body']);
 		}
 		//CHANGE LINKS to real links
 		$text = $this->replace_all_links_in_text($text);
@@ -1309,9 +1352,14 @@ class WPC_mail {
 	}
 	
 	private function generic_text_change($text_to_return,$data){
-		if(isset($data['selectiv_change_text'])){
+		if(isset($data['selectiv_change_text']) && is_array($data['selectiv_change_text'])){
+			$text_to_return = (string)$text_to_return;
 			foreach($data['selectiv_change_text'] as $code=>$texttoreplace){		
-				$text_to_return = str_replace('%'.$code.'%', $texttoreplace, $text_to_return);			
+				if(is_array($texttoreplace) || (is_object($texttoreplace) && !method_exists($texttoreplace,'__toString'))){
+					//PHP 8 : erreur fatale si la valeur n'est pas convertible en texte
+					$texttoreplace = '';
+				}
+				$text_to_return = str_replace('%'.$code.'%', (string)$texttoreplace, $text_to_return);
 			}		
 		}
 		//in case there is another %% not changed=> chenge for ""

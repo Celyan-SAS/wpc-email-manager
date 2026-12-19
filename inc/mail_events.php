@@ -106,11 +106,14 @@ class WPC_mail_events {
 
 		// Set user role to "pending"
 		$user_info = get_userdata( $user_id );
+		if(!$user_info){
+			return;
+		}
 
 		//data
 		$data = array();
 		$data['selectiv_change_text']['user_login'] = $user_info->user_login;
-		$data['selectiv_change_text']['user_ip'] = $_SERVER['REMOTE_ADDR'];
+		$data['selectiv_change_text']['user_ip'] = isset($_SERVER['REMOTE_ADDR']) ? $_SERVER['REMOTE_ADDR'] : '';
 		$data['selectiv_change_text']['user_edit_admin'] = site_url().'/wp-admin/user-edit.php?user_id='.$user_id;
 
 		//to the user
@@ -163,14 +166,27 @@ class WPC_mail_events {
 		// Set user role to "pending"
 		$user_info = get_userdata( $user_id );
 
-		// Generate something random for a password reset key
-		$key = wp_generate_password( 20, false );
-		do_action( 'retrieve_password_key', $user_info->user_login, $key );
-		// Now insert the key, hashed, into the DB
-		require_once ABSPATH . WPINC . '/class-phpass.php';
-		$wp_hasher = new PasswordHash( 8, true );
-		$hashed = time() . ':' . $wp_hasher->HashPassword( $key );
-		$wpdb->update( $wpdb->users, array( 'user_activation_key' => $hashed ), array( 'user_login' => $user_info->user_login ) );
+		if(!$user_info){
+			return;
+		}
+
+		// Clé de réinitialisation générée et enregistrée par WordPress (même
+		// algorithme de hachage que celui attendu par check_password_reset_key()
+		// depuis WordPress 6.8 ; déclenche aussi l'action retrieve_password_key)
+		$key = get_password_reset_key( $user_info );
+		if ( is_wp_error( $key ) ) {
+			// réinitialisation refusée par un filtre (allow_password_reset) : ancien mécanisme
+			$key = wp_generate_password( 20, false );
+			do_action( 'retrieve_password_key', $user_info->user_login, $key );
+			if ( function_exists( 'wp_fast_hash' ) ) {
+				$hashed = time() . ':' . wp_fast_hash( $key );
+			} else {
+				require_once ABSPATH . WPINC . '/class-phpass.php';
+				$wp_hasher = new PasswordHash( 8, true );
+				$hashed = time() . ':' . $wp_hasher->HashPassword( $key );
+			}
+			$wpdb->update( $wpdb->users, array( 'user_activation_key' => $hashed ), array( 'user_login' => $user_info->user_login ) );
+		}
 		
 		//data
 		$data = array();
@@ -215,7 +231,7 @@ class WPC_mail_events {
 		//data
 		$data = array();
 		$data['selectiv_change_text']['user_login'] = $user_login;
-		$data['selectiv_change_text']['user_ip'] = $_SERVER['REMOTE_ADDR'];
+		$data['selectiv_change_text']['user_ip'] = isset($_SERVER['REMOTE_ADDR']) ? $_SERVER['REMOTE_ADDR'] : '';
 		$data['selectiv_change_text']['user_edit_admin'] = site_url().'wp-admin/user-edit.php?user_id='.$user_data->ID;
 		$wpc_mail_o->wpcmail_mail_sender_from_mailevents('wordpress_retrieve_password_admin_init',$data);		
 	
@@ -268,6 +284,10 @@ class WPC_mail_events {
 		
 		$data_mail = $wpc_mail_o->wpcmail_mail_sender_from_mailevents('wordpress_retrieve_password_init',$data,false);
 		
+		if(!is_array($data_mail) || !isset($data_mail['subject'])){
+			//modèle introuvable : sujet de WordPress
+			return $title;
+		}
 		$title = $data_mail['subject'];
 		
 		return $title;
@@ -283,6 +303,10 @@ class WPC_mail_events {
 		
 		$data_mail = $wpc_mail_o->wpcmail_mail_sender_from_mailevents('wordpress_retrieve_password_init',$data,false);
 		
+		if(!is_array($data_mail) || !isset($data_mail['mail_text'])){
+			//modèle introuvable : message de WordPress
+			return $message;
+		}
 		$message = $data_mail['mail_text'];
 			
 		return $message;
