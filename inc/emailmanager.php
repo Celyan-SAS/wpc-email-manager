@@ -49,83 +49,181 @@ class WPC_mail {
         add_menu_page($page_title, $menu_title, $capability, $menu_slug, $function, $icon_url);
 	}
 	
+	/**
+	 * Lit un champ texte de $_POST (sans les antislashs ajoutés par WordPress)
+	 * @param string $name
+	 * @return string
+	 */
+	private function wpcmail_post_text($name){
+		if(!isset($_POST[$name]) || !is_scalar($_POST[$name])){
+			return '';
+		}
+		return sanitize_text_field(wp_unslash($_POST[$name]));
+	}
+
+	/**
+	 * Lit un champ de $_POST destiné à un en-tête d'e-mail : on retire les
+	 * retours à la ligne (injection d'en-têtes) sans toucher au reste
+	 * (les adresses de la forme "Nom <adresse>" doivent être conservées).
+	 * @param string $name
+	 * @return string
+	 */
+	private function wpcmail_post_header_value($name){
+		if(!isset($_POST[$name]) || !is_scalar($_POST[$name])){
+			return '';
+		}
+		return $this->wpcmail_strip_newlines(wp_unslash($_POST[$name]));
+	}
+
+	private function wpcmail_strip_newlines($value){
+		return trim(str_replace(array("\r", "\n", "\0"), '', (string)$value));
+	}
+
+	/**
+	 * Droit d'envoyer un e-mail « live » depuis l'admin.
+	 * L'envoi crée une entrée dans l'historique (CPT wpcem_email_history) :
+	 * on exige donc le droit de créer ces contenus (sur le site, le thème les
+	 * passe en capability_type "resa" => edit_resas) ou, à défaut, edit_posts.
+	 * Filtre : wpcmail_live_send_capabilities
+	 * @return bool
+	 */
+	private function wpcmail_current_user_can_send_live(){
+		$capabilities = array('edit_posts');
+		$history_cpt = get_post_type_object('wpcem_email_history');
+		if($history_cpt && isset($history_cpt->cap->create_posts)){
+			$capabilities[] = $history_cpt->cap->create_posts;
+		}
+		$capabilities = apply_filters('wpcmail_live_send_capabilities', array_unique($capabilities));
+		foreach((array)$capabilities as $capability){
+			if(current_user_can($capability)){
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Interrompt le traitement si l'utilisateur n'a pas le droit ou si le jeton (nonce) est invalide
+	 * @param bool $can
+	 * @param string $nonce_action
+	 * @param string $nonce_name
+	 */
+	private function wpcmail_check_request($can, $nonce_action, $nonce_name){
+		if(!$can){
+			wp_die(
+				esc_html__('Sorry, you are not allowed to do that.'),
+				403,
+				array('back_link' => true)
+			);
+		}
+		$nonce = isset($_POST[$nonce_name]) && is_scalar($_POST[$nonce_name]) ? sanitize_text_field(wp_unslash($_POST[$nonce_name])) : '';
+		if(!wp_verify_nonce($nonce, $nonce_action)){
+			wp_die(
+				esc_html__('The link you followed has expired.'),
+				403,
+				array('back_link' => true)
+			);
+		}
+	}
+
 	public function wpcmail_process_post(){
-		
+
 		/** LIVE SEND MAIL **/
 		if(isset($_POST['live_send_mail_form']) && $_POST['live_send_mail_form']){
-			
+
+			$this->wpcmail_check_request($this->wpcmail_current_user_can_send_live(), 'wpcmail_live_send_mail', 'wpcmail_live_nonce');
+
+			$key_template = $this->wpcmail_post_text('key_template');
+
+			$headers = array();
+			if(isset($_POST['headersmail']) && is_scalar($_POST['headersmail'])){
+				$headers = array_map(array($this, 'wpcmail_strip_newlines'), explode('|', wp_unslash($_POST['headersmail'])));
+			}
+
 			$data_mail = array(
-			  'user_id'	=>$_POST['key_template'],
-			  'body'	=>stripslashes($_POST['special_content']),
-			  'to'		=>$_POST['toemail'],
-			  'subject'	=>$_POST['subjectemail'],
-			  'headers'	=>explode('|',$_POST['headersmail'])
+			  'user_id'	=>$key_template,
+			  'body'	=>isset($_POST['special_content']) && is_scalar($_POST['special_content']) ? stripslashes($_POST['special_content']) : '',
+			  'to'		=>$this->wpcmail_post_header_value('toemail'),
+			  'subject'	=>$this->wpcmail_post_header_value('subjectemail'),
+			  'headers'	=>$headers
 			);
-			
+
 			$data_mail = apply_filters('data_before_live_send_mail_form',$data_mail,$_POST);
-			
-			$id_history_id = WPC_mail::get_instance()->wpcmail_mail_sender_live($_POST['key_template'], $data_mail);
-			
+
+			$id_history_id = WPC_mail::get_instance()->wpcmail_mail_sender_live($key_template, $data_mail);
+
 			do_action('after_live_send_mail_form',$id_history_id);
-		}		
-		
+		}
+
+		$is_options_form = isset($_POST['form_from_default'])
+			|| isset($_POST['replyto_from_default'])
+			|| isset($_POST['wpcmail_trad_id'])
+			|| isset($_POST['wpcmail_template_options'])
+			|| isset($_POST['key_mail_template_test']);
+		if(!$is_options_form){
+			return;
+		}
+
+		/** formulaires de la page d'options : réservés aux administrateurs (même droit que le menu) **/
+		$this->wpcmail_check_request(current_user_can('manage_options'), 'wpcmail_options', 'wpcmail_options_nonce');
+
 		if(isset($_POST['form_from_default'])){
 			$tosave_from = array();
-			$tosave_from['name'] = $_POST['from_name_option'];
-			$tosave_from['email'] = $_POST['from_email_option'];
+			$tosave_from['name'] = $this->wpcmail_post_text('from_name_option');
+			$tosave_from['email'] = $this->wpcmail_post_text('from_email_option');
 			$tosave = json_encode($tosave_from);
 			update_option($this->_options_id_from,$tosave);
 		}
-		
+
 		if(isset($_POST['replyto_from_default'])){
 			$tosave_replyto = array();
-			$tosave_replyto['name'] = $_POST['replyto_name_option'];
-			$tosave_replyto['email'] = $_POST['replyto_email_option'];
+			$tosave_replyto['name'] = $this->wpcmail_post_text('replyto_name_option');
+			$tosave_replyto['email'] = $this->wpcmail_post_text('replyto_email_option');
 			$tosave = json_encode($tosave_replyto);
-			update_option($this->_options_id_replyto,$tosave);			
+			update_option($this->_options_id_replyto,$tosave);
 		}
-		
+
 		if(isset($_POST['wpcmail_trad_id'])){
-			update_option($this->_options_id_tradutction,$_POST['wpcmail_trad_id']);			
+			update_option($this->_options_id_tradutction,$this->wpcmail_post_text('wpcmail_trad_id'));
 		}
-		
-		if(isset($_POST['wpcmail_template_options'])){			 
-			
+
+		if(isset($_POST['wpcmail_template_options'])){
+
 			$tosave = json_encode(
 				array(
-				  'header'=>$_POST['wpcmail_template_header'],
-				  'footer'=>$_POST['wpcmail_template_footer']));
-			update_option($this->_options_template_default,$tosave);	
+				  'header'=>$this->wpcmail_post_text('wpcmail_template_header'),
+				  'footer'=>$this->wpcmail_post_text('wpcmail_template_footer')));
+			update_option($this->_options_template_default,$tosave);
 		}
-		
+
 		if(isset($_POST['key_mail_template_test'])){
 			$data = array();
 			$data['tester'] = true;
 			$data['array_replace_values_subject'] = 'ADDED SUBJECT';
 			$data['array_replace_values_body'] = 'ADDED BODY';
-			WPC_mail::get_instance()->wpcmail_mail_sender($_POST['key_mail_template_test'],$data);
+			WPC_mail::get_instance()->wpcmail_mail_sender($this->wpcmail_post_text('key_mail_template_test'),$data);
 		}
 	}
 	
 	public function wpcmail_live_form_edit_mail_sender($key_template,$data_mail,$media_buttons=true){
 		
 		$email_infos = WPC_mail::get_instance()->wpcmail_mail_sender($key_template, $data_mail, false);
-		ob_start();            		
+		ob_start();
 		?>
 		<div id="wpcmail_live_change" class="wrap" style="background-color:white;color:black;width: 50%;margin-left: 25%;">
 			<form action="" method="post">
-				<h2><?php echo apply_filters( 'wpc_email_live_title', __('LIVE email','wpc_emailmanager') ); ?></h2>
-			
+				<h2><?php echo esc_html( apply_filters( 'wpc_email_live_title', __('LIVE email','wpc_emailmanager') ) ); ?></h2>
+
 				<div>
-					<span class="h-item"><?php echo __('Recipients:','wpc_emailmanager');?></span>
-					<input type="text" name="toemail" value="<?php echo $email_infos['to']; ?>">
+					<span class="h-item"><?php echo esc_html__('Recipients:','wpc_emailmanager');?></span>
+					<input type="text" name="toemail" value="<?php echo esc_attr( $email_infos['to'] ); ?>">
 				</div>
 				<div>
-					<span class="h-item"><?php echo __('Subject:','wpc_emailmanager');?></span>
-					<input type="text" name="subjectemail" value="<?php echo $email_infos['subject']; ?>">
+					<span class="h-item"><?php echo esc_html__('Subject:','wpc_emailmanager');?></span>
+					<input type="text" name="subjectemail" value="<?php echo esc_attr( $email_infos['subject'] ); ?>">
 				</div>
 				<div>
-					<span class="h-item"><?php echo __('Body:','wpc_emailmanager');?></span>
+					<span class="h-item"><?php echo esc_html__('Body:','wpc_emailmanager');?></span>
 					<?php
 					$editor_options = array(
 					  'media_buttons'=>$media_buttons,
@@ -135,20 +233,21 @@ class WPC_mail {
 				
 				<?php do_action('emailmanager_hidden_fields_live_form',$data_mail); ?>
 				
-				<input type="hidden" name="headersmail" value="<?php echo implode('|',$email_infos['headers']); ?>">
-				<input type="hidden" name="key_template" value="<?php echo $key_template; ?>">
-				<input type="hidden" name="user_id" value="<?php echo $data_mail['user_id']; ?>">
+				<input type="hidden" name="headersmail" value="<?php echo esc_attr( implode('|',$email_infos['headers']) ); ?>">
+				<input type="hidden" name="key_template" value="<?php echo esc_attr( $key_template ); ?>">
+				<input type="hidden" name="user_id" value="<?php echo esc_attr( isset($data_mail['user_id']) ? $data_mail['user_id'] : '' ); ?>">
 				<input type="hidden" name="live_send_mail_form" value="1">
-				<input type="submit" class="button button-primary button-large" value="<?php echo apply_filters( 'wpc_email_live_submitval', __('Send','wpc_emailmanager') ); ?>">
+				<?php wp_nonce_field( 'wpcmail_live_send_mail', 'wpcmail_live_nonce', false ); ?>
+				<input type="submit" class="button button-primary button-large" value="<?php echo esc_attr( apply_filters( 'wpc_email_live_submitval', __('Send','wpc_emailmanager') ) ); ?>">
 				<?php
 				$url_cancel = '';
 				if(isset($data_mail['redirectafterlive'])){
 					$url_cancel = $data_mail['redirectafterlive'];
 				}
 				?>
-				<a class="acf-button button button-primary" 
+				<a class="acf-button button button-primary"
 				   style="margin-top: 10px;height: 30px;"
-				   href="<?php echo$url_cancel; ?>"><?php echo apply_filters( 'wpc_email_live_cancelval', __('Cancel','wpc_emailmanager') ); ?></a>
+				   href="<?php echo esc_url( $url_cancel ); ?>"><?php echo esc_html( apply_filters( 'wpc_email_live_cancelval', __('Cancel','wpc_emailmanager') ) ); ?></a>
 			</form>
 		</div>
 		<?php
@@ -176,16 +275,17 @@ class WPC_mail {
 		echo '<hr>';
 		echo '<p>';
 		echo '<form action="" method="POST" >';
+		wp_nonce_field('wpcmail_options', 'wpcmail_options_nonce', false);
 		echo '<span>"From" default option</span>';
 		echo '<div>';
 			echo '<span>"From" name</span>';
-			echo '<input type="text" name="from_name_option" value="'.$value_name_from.'">';
+			echo '<input type="text" name="from_name_option" value="'.esc_attr($value_name_from).'">';
 		echo '</div>';
 		echo '<div>';
 			echo '<span>"From" Email</span>';
-			echo '<input type="text" name="from_email_option" value="'.$value_email_from.'">';
+			echo '<input type="text" name="from_email_option" value="'.esc_attr($value_email_from).'">';
 		echo '</div>';		
-		echo '<input type="submit" value="'.__('Save','wpcemailmanager').'">';
+		echo '<input type="submit" value="'.esc_attr__('Save','wpcemailmanager').'">';
 		echo '<input type="hidden" name="form_from_default" value="form_from_default">';
 		echo '</form>';
 		echo '</p>';
@@ -202,16 +302,17 @@ class WPC_mail {
 		echo '<hr>';
 		echo '<p>';
 		echo '<form action="" method="POST" >';
+		wp_nonce_field('wpcmail_options', 'wpcmail_options_nonce', false);
 		echo '<span>"Reply to" default option</span>';
 		echo '<div>';
 			echo '<span>"Reply to" name</span>';
-			echo '<input type="text" name="replyto_name_option" value="'.$value_name_replyto.'">';
+			echo '<input type="text" name="replyto_name_option" value="'.esc_attr($value_name_replyto).'">';
 		echo '</div>';
 		echo '<div>';
 			echo '<span>"From" Email</span>';
-			echo '<input type="text" name="replyto_email_option" value="'.$value_email_replyto.'">';
+			echo '<input type="text" name="replyto_email_option" value="'.esc_attr($value_email_replyto).'">';
 		echo '</div>';			
-		echo '<input type="submit" value="'.__('Save','wpcemailmanager').'">';
+		echo '<input type="submit" value="'.esc_attr__('Save','wpcemailmanager').'">';
 		echo '<input type="hidden" name="replyto_from_default" value="replyto_from_default">';
 		echo '</form>';
 		echo '</p>';
@@ -225,11 +326,12 @@ class WPC_mail {
 		echo '<hr>';
 		echo '<p>';
 		echo '<form action="" method="POST" >';
+		wp_nonce_field('wpcmail_options', 'wpcmail_options_nonce', false);
 		echo '<div>';
 			echo '<span>Traduction ID for POEDIT option</span>';
-			echo '<input type="text" name="wpcmail_trad_id" value="'.$value_email_trad.'">';
+			echo '<input type="text" name="wpcmail_trad_id" value="'.esc_attr($value_email_trad).'">';
 		echo '</div>';		
-		echo '<input type="submit" value="'.__('Save','wpcemailmanager').'">';
+		echo '<input type="submit" value="'.esc_attr__('Save','wpcemailmanager').'">';
 		echo '</form>';
 		echo '</p>';
 		
@@ -245,15 +347,16 @@ class WPC_mail {
 		echo '<hr>';
 		echo '<p>';
 		echo '<form action="" method="POST" >';
+		wp_nonce_field('wpcmail_options', 'wpcmail_options_nonce', false);
 		echo '<div>';
 			echo '<span>Template header</span>';
-			echo '<input type="text" name="wpcmail_template_header" value="'.$template_header.'">';
+			echo '<input type="text" name="wpcmail_template_header" value="'.esc_attr($template_header).'">';
 		echo '</div>';
 		echo '<div>';
 			echo '<span>Template footer</span>';
-			echo '<input type="text" name="wpcmail_template_footer" value="'.$template_footer.'">';
+			echo '<input type="text" name="wpcmail_template_footer" value="'.esc_attr($template_footer).'">';
 		echo '</div>';
-		echo '<input type="submit" value="'.__('Save','wpcemailmanager').'">';
+		echo '<input type="submit" value="'.esc_attr__('Save','wpcemailmanager').'">';
 		echo '<input type="hidden" name="wpcmail_template_options" value="wpcmail_trad_id">';
 		echo '</form>';
 		echo '</p>';		
@@ -262,6 +365,7 @@ class WPC_mail {
 		echo '<hr>';
 		echo '<p>';
 		echo '<form action="" method="POST" >';
+		wp_nonce_field('wpcmail_options', 'wpcmail_options_nonce', false);
 		echo '<span>TEST MAIL</span>';
 		echo '<input type="text" name="key_mail_template_test">';
 		echo '<input type="submit" value="Test mail">';
@@ -283,11 +387,12 @@ class WPC_mail {
 		$text_html = '';
 		
 		if($key_template != ''){
-			$sql = "SELECT * FROM `wp_options` WHERE `option_value` LIKE '".$key_template."' ORDER BY `option_id` ASC";
 			global $wpdb;
+			//requête préparée (la valeur reste comparée avec LIKE, comme avant)
+			$sql = $wpdb->prepare("SELECT * FROM `{$wpdb->options}` WHERE `option_value` LIKE %s ORDER BY `option_id` ASC", $key_template);
 			$results = $wpdb->get_results($sql);
-			
-			foreach($results as $result){			
+
+			foreach((array)$results as $result){		
 				$front_key = str_replace('key_'.$headerfooter.'_name','',$result->option_name);
 				
 				$language_term_id = get_option($front_key.'language_'.$headerfooter);
